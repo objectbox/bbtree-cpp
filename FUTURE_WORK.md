@@ -4,16 +4,27 @@ Ideas that would make bbtree++ faster or more complete at the cost of more
 complex code, or that the port left for later. Each says what it would gain,
 what it would cost, and what was measured, if anything.
 
-## Explicit AVX-512 and NEON counts
+## Explicit AVX-512 and NEON counts, and an equality mask on AVX2
 
 The Rust crate counts 2- and 4-byte inline keys, and 28 to 31 eight-byte
 ones, in explicit AVX-512 vectors, takes an 8-byte equality mask for exact
 lookups, and counts every width in NEON on AArch64 (a 10M `u64` hit 389 →
 173 ns on an M1 Pro). Not ported (PORTING.md, [in-node counts](PORTING.md#p9-in-node-counts-the-compilers-sse2-masks-and-no-avx-512-or-neon)): no hardware
-here to test or measure them. Each is one more specialization of
-`node_inline_keys::equal_range`. On AArch64 the hash tags take a scalar
-loop too (PORTING.md, [AArch64 and macOS](PORTING.md#p33-aarch64-and-macos-built-and-checked-not-measured)): a NEON compare and a narrowing
+here to test or measure them. Each is one more path of
+`detail/node/vector_count.hpp`, which has SSE2's and AVX2's. On AArch64
+the hash tags take a scalar loop too (PORTING.md, [AArch64 and macOS](PORTING.md#p33-aarch64-and-macos-built-and-checked-not-measured)): a NEON compare and a narrowing
 shift give 4 bits a tag, 64 bits for 16 tags, in place of SSE2's movemask.
+
+The equality mask needs no AVX-512: an exact lookup in a leaf wants the
+slots equal to its inline key, not the counts below and through it. A
+prototype on AVX2 took `compact_string` lookups 11-12% fewer instructions
+and `std::string` ones 5%; not timed, and not in `vector_count.hpp`.
+
+Without SSE4.2, which has the 64-bit compare, 8-byte slots (string leaves)
+are counted in two scalar passes with no branch: more instructions than
+the loop g++ made at `-O2` (179 → 241 a count of 19 slots, 289 → 385 of
+31), fewer mispredictions. g++ at `-O2` for baseline x86-64 was not timed
+before or after.
 
 ## Saved destinations for batched inserts
 
@@ -279,4 +290,80 @@ images found nothing after the checks of PORTING.md, [file maps](PORTING.md#p46-
 harnesses drive `u64` values only, no batches and no overlapping `append`.
 bbtree-mmap's edge cases (a range past the file's end, a 0-byte file, a
 moved-from `file_map`'s `size()`) have no test and no fix.
+
+## The unsync map: smaller things the review counted
+
+Not built, each by its instructions under Clang 15 `-O3 -march=native`:
+
+- A removal forgets the remembered last leaf, so a queue that appends and
+  pops descends for every append; inserts that fit and upserts keep it.
+- `insert_or_assign` on a key the map holds makes a temporary value and
+  move-assigns it.
+- A range inserted into a map that holds entries goes in one entry at a
+  time, a pair copied for each; the Rust crate's `extend` batches.
+- `erase(first, last)` of a range that reaches neither end of the map
+  erases entry by entry (about 550 instructions an entry): joining what
+  lies on both sides takes a merge of two trees, which the tree has not.
+- `erase` at an iterator removes within its leaf only for iterators without
+  a node stack (one a lookup made); for one that has stepped it goes along
+  the stack. The restriction may be needless.
+- The shared map's lookups don't convert a query that a transparent
+  comparator would convert anyway (a string literal), as the unsync map's
+  do, and take the search without inline keys for it.
+- The shared map's insert calls `leaf_node::insert_fit` where the unsync
+  map's inlines it: most of the 45 instructions a shared insert still
+  costs over the Rust crate's.
+- `tree::insert` and its out-of-line half are instantiated for every
+  closure type that makes a value: three times 3 KB in a small program.
+- A lone candidate in a leaf with hash tags is confirmed by reading its
+  key, though a tag that differs would refuse it without the read (the
+  Rust crate's too).
+
+## File maps written as a stream
+
+`bbtree_map_file::create` holds the whole file in memory before it writes
+it (a peak of 2.6-3.8 times the file) and allocates for every key and
+value, 2.02 `operator new` an entry; the Rust crate writes level by level
+through a chunked arena. `file_writer::write_to` builds a hash map of every
+page's offset and computes the layout twice. `os_pages::huge` asks for huge
+pages of a file mapping, which a stock Ubuntu 24.04 kernel does not give
+(`CONFIG_READ_ONLY_THP_FOR_FS` is off there): `FilePmdMapped` stays 0.
+
+## Checks that guard input
+
+The file maps' holes (PORTING.md, [file maps](PORTING.md#p46-file-maps-what-a-checked-open-refuses-and-what-the-bytes-are)) were Rust checks that are on in
+release builds, ported as `assert`. The same reading was not done for the
+rest: every `assert` and unchecked sum of `file.hpp`, bbtree-mmap and
+bbtree-store's record decoding that guards against bytes from outside
+rather than against the library's own mistakes. The WAL's decoding was
+read and guards its bytes with `if`s, as the Rust crate's does.
+
+## API of the Rust crate that has no counterpart
+
+Beside what PORTING.md says was left out: the unsync map's `try_insert`,
+`from_sorted_in`, entry API, owning iterators, `extract_if` (C++ has no
+lazy owning iterator idiom) and `inspect`; the set's `replace` and lazy
+set-algebra iterators (the port's set algebra builds its result); the
+shared map's `first_copied`, `is_empty`, `iter_mut` and construction from a
+range; file maps' `get_many`, ranges, embedding in a larger file
+(`write_at`, `read_range`); `inline_key` for byte arrays of other lengths
+than 16, 20 and 32. The kernel target builds one `u64` map where the Rust
+crate's builds strings, batches and the shared map.
+
+## The bench: what was never timed, and where its variance is made
+
+- **Builds:** every figure in the docs is Clang 15, `-O3 -march=native`,
+  ThinLTO. GCC, `-O2`, a baseline x86-64 target, libc++ (whose
+  `std::string` is 24 bytes) and a host with AVX-512 have none, but for
+  g++ 13 at `-O2 -march=native` on the counts' change alone (PORTING.md,
+  [in-node counts](PORTING.md#p9-in-node-counts-the-compilers-sse2-masks-and-no-avx-512-or-neon)). stx_btree was last measured before the review round.
+- **Variance:** a cell is one sample in a fresh, unpinned process with a
+  randomized address space, and 1M cells move 10-30% between runs. Whether
+  pinning the cell's process to a core and switching the randomization off
+  narrow that was planned and not run; a script for it was written.
+- **The Rust bench's `--perf`** refuses on CPUs where perf prints an
+  event's name without `:u`, as the C++ bench's did; the fix there is about
+  40 lines and was not sent upstream.
+- CI fuzzes each target for a minute from an empty corpus; the Rust
+  repository's scheduled half-hour run has no counterpart.
 
