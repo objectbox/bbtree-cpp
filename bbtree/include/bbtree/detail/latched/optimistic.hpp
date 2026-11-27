@@ -39,13 +39,16 @@ struct routed {
 
 // What an unlatched look at a leaf's inline keys told: the key is absent, or
 // has one candidate (`index`), or ties with the candidates `index` up to
-// `ties_end`, whose keys decide, or the leaf must be searched latched.
+// `ties_end`, whose keys decide, or the leaf must be searched latched. Where
+// inline keys tell, the leaf's keys before `index` are before the key and
+// those from `ties_end` on are past it, of the leaf's `len`.
 struct leaf_candidate {
   enum class kind : std::uint8_t { absent, one, tied, unknown };
   kind found;
   std::size_t index;
   std::size_t prefix_len;
   std::size_t ties_end = 0;
+  std::size_t len = 0;
 };
 
 template <class T>
@@ -124,19 +127,19 @@ class racing_node_reads {
                                         .inline_keys(len)
                                         .equal_range(key.inline_target(prefix_len).inline_key());
       if (candidates.empty()) {
-        return {leaf_candidate::kind::absent, candidates.start, prefix_len};
+        return {leaf_candidate::kind::absent, candidates.start, prefix_len, candidates.end, len};
       }
       if (candidates.size() == 1) {
-        return {leaf_candidate::kind::one, candidates.start, prefix_len};
+        return {leaf_candidate::kind::one, candidates.start, prefix_len, candidates.end, len};
       }
-      return {leaf_candidate::kind::tied, candidates.start, prefix_len, candidates.end};
+      return {leaf_candidate::kind::tied, candidates.start, prefix_len, candidates.end, len};
     }
     return {leaf_candidate::kind::unknown, 0, prefix_len};
   }
 
   // Where `key` is among the tied candidates `low` up to `high` of `leaf`,
-  // read at `version`: the index of the key equal to it, if any, or that the
-  // check failed.
+  // read at `version`: the index of the key equal to it, or of the first key
+  // past it (`high` if none is), or that the check failed.
   struct tied_key {
     std::size_t index;
     bool found;

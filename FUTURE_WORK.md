@@ -344,7 +344,7 @@ Beside what PORTING.md says was left out: the unsync map's `try_insert`,
 `from_sorted_in`, entry API, owning iterators, `extract_if` (C++ has no
 lazy owning iterator idiom) and `inspect`; the set's `replace` and lazy
 set-algebra iterators (the port's set algebra builds its result); the
-shared map's `first_copied`, `is_empty`, `iter_mut` and construction from a
+shared map's `is_empty`, `iter_mut` and construction from a
 range; file maps' `get_many`, ranges, embedding in a larger file
 (`write_at`, `read_range`); `inline_key` for byte arrays of other lengths
 than 16, 20 and 32. The kernel target builds one `u64` map where the Rust
@@ -357,6 +357,14 @@ crate's builds strings, batches and the shared map.
   `std::string` is 24 bytes) and a host with AVX-512 have none, but for
   g++ 13 at `-O2 -march=native` on the counts' change alone (PORTING.md,
   [in-node counts](PORTING.md#p9-in-node-counts-the-compilers-sse2-masks-and-no-avx-512-or-neon)). stx_btree was last measured before the review round.
+- **Copied firsts from threads:** `first_copied_from` was timed on one
+  thread only, against `scan_from` stopped at its first entry (PORTING.md,
+  [first_copied](PORTING.md#p50-first_copied-a-seek-that-copies-the-first-entry-unlatched)),
+  as no quiet window came. Where it should gain is many readers seeking in
+  a hot map, as the unlatched lookups among tied keys did 2.3-2.6x at 8
+  threads (PORTING.md, [tied candidates](PORTING.md#p49-a-leafs-tied-candidates-are-searched-as-copies-not-latched)):
+  the same probe at 10k and 1M entries, 1 and 8 threads, uniform `u64` and
+  keys in runs, bounds between keys.
 - **Variance:** a cell is one sample in a fresh, unpinned process with a
   randomized address space, and 1M cells move 10-30% between runs. Whether
   pinning the cell's process to a core and switching the randomization off

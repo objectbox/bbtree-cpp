@@ -17,6 +17,9 @@
 #include <cstdint>
 #include <optional>
 #include <utility>
+#if defined(BBTREE_CHECKED)
+#include <vector>
+#endif
 
 namespace bbtree::detail {
 
@@ -407,6 +410,9 @@ class tree {
 
 #if defined(BBTREE_CHECKED)
   void check_invariants(std::size_t length) const;
+  // The entries of each leaf, its head included, in key order: for tests
+  // that start from a tree of a given shape.
+  std::vector<std::size_t> leaf_lengths() const;
 #endif
 
  private:

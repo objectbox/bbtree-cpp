@@ -25,6 +25,7 @@
 #include <bbtree/allocator.hpp>
 #include <bbtree/annexed_leaf.hpp>
 #include <bbtree/detail/latched/changes.hpp>
+#include <bbtree/detail/latched/first_copied.hpp>
 #include <bbtree/detail/latched/latched_tree.hpp>
 #include <bbtree/detail/latched/scan.hpp>
 #include <bbtree/detail/tree/walk.hpp>
@@ -38,6 +39,9 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#if defined(BBTREE_CHECKED)
+#include <vector>
+#endif
 
 namespace bbtree {
 
@@ -54,6 +58,9 @@ class bbtree_map {
   // types with a transparent comparator.
   template <class Q>
   static constexpr bool lookup_type = !std::is_same_v<Q, K> && requires { typename Compare::is_transparent; };
+
+  // Whether the map hands out copies of whole entries (`first_copied`).
+  static constexpr bool entries_copy = std::is_trivially_copyable_v<K> && std::is_trivially_copyable_v<V>;
 
   static_assert(!types::has_leaf_annex || leaf_annex_for<typename types::annex, Allocator>,
                 "a map's leaf annex releases to the map's allocator (D60)");
@@ -114,6 +121,44 @@ class bbtree_map {
     requires(lookup_type<Q> && std::is_trivially_copyable_v<V>)
   std::optional<V> get_copied(const Q& key) const {
     return tree_.get_copied(key);
+  }
+
+  // A copy of the first entry not ordered before `start`: a seek, the entry
+  // `scan_from(start, ...)` visits first; none if no key is. Mostly without
+  // a latch, as `get_copied`: it copies the entry of one leaf that may be the
+  // first and checks that no thread changed the leaf meanwhile. It looks
+  // again, latched, if one did, if the first entry is in the next leaf, or
+  // where keys don't order by their own bytes. Trivially copyable keys and
+  // values only.
+  std::optional<std::pair<K, V>> first_copied_from(const K& start) const
+    requires entries_copy
+  {
+    return detail::copied_first<types>(tree_).from(start, detail::seek_start::at_bound);
+  }
+  template <class Q>
+    requires(lookup_type<Q> && entries_copy)
+  std::optional<std::pair<K, V>> first_copied_from(const Q& start) const {
+    return detail::copied_first<types>(tree_).from(start, detail::seek_start::at_bound);
+  }
+
+  // The same for the first entry ordered after `key`.
+  std::optional<std::pair<K, V>> first_copied_after(const K& key) const
+    requires entries_copy
+  {
+    return detail::copied_first<types>(tree_).from(key, detail::seek_start::past_bound);
+  }
+  template <class Q>
+    requires(lookup_type<Q> && entries_copy)
+  std::optional<std::pair<K, V>> first_copied_after(const Q& key) const {
+    return detail::copied_first<types>(tree_).from(key, detail::seek_start::past_bound);
+  }
+
+  // A copy of the first entry, latched as a scan latches it; none if the
+  // map is empty.
+  std::optional<std::pair<K, V>> first_copied() const
+    requires entries_copy
+  {
+    return detail::copied_first<types>(tree_).first();
   }
 
   // A copy of the value at `key`, made with the leaf latched shared.
@@ -377,6 +422,10 @@ class bbtree_map {
   // and holds `length` entries. Owner; where `BBTREE_CHECKED` is set.
 #if defined(BBTREE_CHECKED)
   void check_invariants(std::size_t length) { tree_.check_invariants(length); }
+  // The entries of each leaf, its head included, in key order: for tests
+  // that start from a tree of a given shape. Owner; where `BBTREE_CHECKED`
+  // is set.
+  std::vector<std::size_t> leaf_lengths() const { return tree_.leaf_lengths(); }
 #endif
 
  private:

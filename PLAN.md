@@ -104,4 +104,4 @@ Rust source: `../bbtree` at `3ab503d` (v0.2.0). Status marks: [x] done,
 - [x] read: serde (its lesson, building from a range into full nodes, the unsync map already had), Verus and
   lock files, the module moves deslop-please found (their C++ counterparts were already in place)
 - [x] its search among tied keys on copies, for lookups: a leaf's tied candidates unlatched (P49)
-- [ ] `first_copied`, with that search from the start
+- [x] `first_copied`, with that search from the start, and its tests and interleavings (P50)

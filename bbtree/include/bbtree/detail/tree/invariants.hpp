@@ -1,7 +1,8 @@
 // Checks that a tree is well formed (`tree::check_invariants`), through the
 // node API: its shape, order and counts, and on every node, that its inline
 // keys and hash tags match its keys and its prefix length is what its fences
-// share, or along the borders, what every key shares (D50). Compiled where
+// share, or along the borders, what every key shares (D50); and the lengths
+// of its leaves, which tests read a tree's shape from. Compiled where
 // `BBTREE_CHECKED` is set: tests and fuzz targets.
 #pragma once
 
@@ -10,6 +11,7 @@
 #include <cstddef>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace bbtree::detail {
 
@@ -145,6 +147,30 @@ class tree_checker {
 template <class T>
 void tree<T>::check_invariants(std::size_t length) const {
   tree_checker<T>(*this, length).run();
+}
+
+template <class T>
+std::vector<std::size_t> tree<T>::leaf_lengths() const {
+  std::vector<std::size_t> lengths;
+  if (!has_root()) {
+    return lengths;
+  }
+  struct leaf_walk {
+    std::vector<std::size_t>& lengths;
+    void under(node_ptr<T> node) {
+      if (node.is_leaf()) {
+        const leaf_node<T> leaf(node);
+        lengths.push_back(leaf.len() + (leaf.has_head() ? 1 : 0));
+        return;
+      }
+      const internal_node<T> internal(node);
+      for (std::size_t edge = 0; edge <= internal.len(); ++edge) {
+        under(internal.edge(edge));
+      }
+    }
+  };
+  leaf_walk{lengths}.under(root());
+  return lengths;
 }
 
 }  // namespace bbtree::detail

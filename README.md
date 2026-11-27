@@ -67,6 +67,7 @@ bbtree::bbtree_map<std::uint64_t, std::uint64_t> map;
   std::jthread b([&] { map.insert(2, 20); });
 }
 map.get_copied(1);                                                      // std::optional{10}
+map.first_copied_after(1);                                              // std::optional{std::pair{2, 20}}
 map.read(2, [](const auto&, const auto& value) { return value + 1; });  // std::optional{21}
 map.update(1, [](const auto&, auto& value) { value *= 2; });
 map.scan([](const auto& key, const auto& value) { return true; });      // key order, true goes on

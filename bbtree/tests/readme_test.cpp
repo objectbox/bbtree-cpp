@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 TEST_CASE("the README's one-thread example", "[readme]") {
   bbtree::unsync::bbtree_map<std::uint64_t, std::string> map;
@@ -37,6 +38,7 @@ TEST_CASE("the README's threads example", "[readme]") {
     std::jthread b([&] { map.insert(2, 20); });
   }
   CHECK(map.get_copied(1) == 10);
+  CHECK(map.first_copied_after(1) == std::pair<std::uint64_t, std::uint64_t>(2, 20));
   CHECK(map.read(2, [](const auto&, const auto& value) { return value + 1; }) == 21);
   map.update(1, [](const auto&, auto& value) { value *= 2; });
   CHECK(map.get_copied(1) == 20);

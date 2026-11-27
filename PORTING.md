@@ -1338,3 +1338,46 @@ an owning byte string for keys that does neither.
   that insert and remove among the ties; and an interleaving of lookups
   with inserts and removals that shift the ties, which fails if either
   version check is dropped (the threads' stress run does not).
+
+## P50. `first_copied`: a seek that copies the first entry unlatched
+
+- **Chosen:** the Rust crate's `first_copied(range)`, which the port had
+  left out, as three calls in the shared map's style: `first_copied_from(start)`,
+  the first entry not ordered before `start`, where `scan_from` starts;
+  `first_copied_after(key)`, the first ordered after it, for an excluded
+  start; and `first_copied()`, the first entry, latched as the crate's
+  unbounded start is. The end bound stays with the caller, as for scans
+  (P22): the crate's only filters the entry found. Keys and values are
+  trivially copyable, for `Copy`.
+- **As the Rust crate:** the descent's leaf places the bound by its inline
+  keys; a bound at a separator confirms the leaf's head on a copy; a leaf
+  that changed, or a first entry in the next leaf, goes the latched way, a
+  scan from the bound stopped at its first entry.
+- **Unlike it:** the keys that tie with the bound are searched as P49's
+  lookups search them, on copies with one check after, where the crate
+  checks after each (`6614362`). Only keys ordered by their own bytes go
+  unlatched, as for `get_copied`, where the crate reads any `Copy` key with
+  inline keys: a trivially copyable C++ key may hold a pointer that its
+  comparison follows, into memory its owner may free once the key is
+  removed, while a seek still compares its copy. A bound outside what every
+  key shares goes latched, where the crate answers a bound past every key at
+  once.
+- **Measured** (a probe of seeks from bounds between keys, one thread,
+  against `scan_from` stopped at its first entry): 10-20% fewer
+  instructions (10k uniform `u64` 364 → 291, `u64` in runs 462 → 405,
+  16-byte runs 656 → 593); cycles at 10k 3% and 5% fewer and 2% more, at 1M
+  within the runs' spread. Not yet timed from threads, where the gain is
+  meant to be (a reader that latches writes a line every reader of the leaf
+  shares, P49): the machine had no quiet window, and FUTURE_WORK.md keeps
+  it.
+- **Tested** against `std::map`'s `lower_bound`, `upper_bound` and `begin`,
+  as the crate's copied-first tests: random bounds on keys and between
+  them, a root leaf, an empty map, 16-byte keys, long runs of tied keys; a
+  key with a user `inline_key`, which goes latched; seekers racing writers;
+  and the crate's four interleavings (the root lowering to a leaf, splits of
+  the last leaf, a shrink of the shared prefix, a separator's removal),
+  which fail if the version check after the entry's copy, or after the
+  head's, is dropped, as the tests fail for mutations of the seek's three
+  decisions. For the interleavings' shapes the shared map reports its
+  leaves' lengths where `BBTREE_CHECKED` is set (`leaf_lengths`, for the
+  crate's `node_lengths`).

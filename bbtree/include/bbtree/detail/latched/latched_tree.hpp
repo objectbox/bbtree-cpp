@@ -28,6 +28,9 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#if defined(BBTREE_CHECKED)
+#include <vector>
+#endif
 
 namespace bbtree::detail {
 
@@ -382,20 +385,23 @@ class latched_tree {
   // Checks the tree's structure (`invariants.hpp`) and that appends go to
   // its last leaf; once no other thread changes it.
 #if defined(BBTREE_CHECKED)
-  void check_invariants(std::size_t length) {
-    tree<T> whole = view(shared_);
-    struct release_on_exit {
-      tree<T>& whole;
-      ~release_on_exit() { (void)whole.release_root(); }
-    } release{whole};
-    whole.forget_rightmost_leaf();
-    whole.check_invariants(length);
-    if (whole.has_root()) {
-      const node_ptr<T> last = node_end_of<T>::template border_leaf<node_end::last>(whole.root()).node();
-      if (rightmost_leaf_.load(std::memory_order_relaxed) != last.tagged()) {
-        throw invariant_violation("appends go to a leaf that is not the last");
+  void check_invariants(std::size_t length) const {
+    on_view([&](tree<T>& whole) {
+      whole.forget_rightmost_leaf();
+      whole.check_invariants(length);
+      if (whole.has_root()) {
+        const node_ptr<T> last = node_end_of<T>::template border_leaf<node_end::last>(whole.root()).node();
+        if (rightmost_leaf_.load(std::memory_order_relaxed) != last.tagged()) {
+          throw invariant_violation("appends go to a leaf that is not the last");
+        }
       }
-    }
+    });
+  }
+
+  // The entries of each leaf, its head included, in key order
+  // (`tree::leaf_lengths`); once no other thread changes it.
+  std::vector<std::size_t> leaf_lengths() const {
+    return on_view([](tree<T>& whole) { return whole.leaf_lengths(); });
   }
 #endif
 
@@ -407,6 +413,20 @@ class latched_tree {
     return tree<T>::of_root(root_page<T>(root_node()), shared,
                             node_ptr<T>::from_tagged(rightmost_leaf_.load(std::memory_order_relaxed)));
   }
+
+#if defined(BBTREE_CHECKED)
+  // What `inspect` returns of the tree as an unsync tree over the same nodes,
+  // which it gives back without taking them apart, also if `inspect` throws.
+  template <class Inspect>
+  auto on_view(Inspect&& inspect) const {
+    tree<T> whole = view(shared_);
+    struct release_on_exit {
+      tree<T>& whole;
+      ~release_on_exit() { (void)whole.release_root(); }
+    } release{whole};
+    return inspect(whole);
+  }
+#endif
 
   template <class Q>
   static bool is_head(leaf_node<T> leaf, const search_key<T, Q>& key) noexcept {

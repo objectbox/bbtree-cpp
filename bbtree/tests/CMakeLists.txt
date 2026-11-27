@@ -25,6 +25,7 @@ set(BBTREE_TEST_SOURCES
   unsync/exception_safety_test.cpp
   unsync/lying_keys_test.cpp
   shared/lookup_stress_test.cpp
+  shared/first_copied_test.cpp
   shared/change_stress_test.cpp
   shared/scan_test.cpp
   shared/annex_test.cpp

@@ -1,6 +1,8 @@
 // The shared map's lookups and in-place updates from many threads: readers
 // must only ever see values their keys could hold (the Rust crate's threads
 // tests; Shuttle's place is taken by these stress runs under TSan, P1).
+#include "../support/tied_runs.hpp"
+
 #include <bbtree/map.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -16,6 +18,8 @@
 #include <vector>
 
 namespace {
+
+using bbtree_test::tied_runs;
 
 // A value encodes its key in its low 32 bits and a version above them.
 constexpr std::uint64_t value_of(std::uint64_t key, std::uint64_t version) { return key | (version << 32); }
@@ -227,37 +231,6 @@ TEST_CASE("short string keys copied unlatched while writers change their leaves"
   }
   CHECK(wrong.load() == 0);
 }
-
-namespace {
-
-// Keys in runs whose inline keys tie: runs of keys that share their leading
-// bytes and differ only past them, so that a leaf holds several runs and the
-// keys of each tie (the Rust crate's test of copied firsts). In a run,
-// numbers 10 to 200 in steps of 10 are its keys; the other numbers up to 219
-// fall below its first key, between two, or past its last.
-struct tied_runs {
-  static constexpr std::uint64_t numbers = 220;
-  static bool is_key(std::uint64_t number) { return number % 10 == 0 && number >= 10 && number <= 200; }
-
-  // 16 bytes: the run's first, as in the Rust crate's test, and the number's
-  // big-endian bytes last.
-  static std::array<std::uint8_t, 16> bytes_key(std::uint64_t run, std::uint64_t number) {
-    std::array<std::uint8_t, 16> key;
-    key.fill(0xAA);
-    key[0] = static_cast<std::uint8_t>(run);
-    for (std::size_t at = 0; at < 8; ++at) {
-      key[8 + at] = static_cast<std::uint8_t>(number >> (56 - 8 * at));
-    }
-    return key;
-  }
-
-  // An integer: 32 scrambled bits of the run's above the number.
-  static std::uint64_t integer_key(std::uint64_t run, std::uint64_t number) {
-    return (run * 0x9E3779B9U & 0xFFFFFFFFU) << 32 | number;
-  }
-};
-
-}  // namespace
 
 TEST_CASE("keys whose inline keys tie in long runs copied unlatched match std::map", "[shared]") {
   auto check = [](auto key_of) {
