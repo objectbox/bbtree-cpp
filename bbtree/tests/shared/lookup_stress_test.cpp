@@ -5,6 +5,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <map>
@@ -216,6 +217,126 @@ TEST_CASE("short string keys copied unlatched while writers change their leaves"
         // Even keys are always there; any value read is its own key's.
         if ((i % 2 == 0 && (!value || !map.contains(std::string_view(short_key(i))))) ||
             (value && (*value & 0xffffffffu) != i)) {
+          wrong.fetch_add(1);
+        }
+      }
+    });
+  }
+  for (auto& thread : threads) {
+    thread.join();
+  }
+  CHECK(wrong.load() == 0);
+}
+
+namespace {
+
+// Keys in runs whose inline keys tie: runs of keys that share their leading
+// bytes and differ only past them, so that a leaf holds several runs and the
+// keys of each tie (the Rust crate's test of copied firsts). In a run,
+// numbers 10 to 200 in steps of 10 are its keys; the other numbers up to 219
+// fall below its first key, between two, or past its last.
+struct tied_runs {
+  static constexpr std::uint64_t numbers = 220;
+  static bool is_key(std::uint64_t number) { return number % 10 == 0 && number >= 10 && number <= 200; }
+
+  // 16 bytes: the run's first, as in the Rust crate's test, and the number's
+  // big-endian bytes last.
+  static std::array<std::uint8_t, 16> bytes_key(std::uint64_t run, std::uint64_t number) {
+    std::array<std::uint8_t, 16> key;
+    key.fill(0xAA);
+    key[0] = static_cast<std::uint8_t>(run);
+    for (std::size_t at = 0; at < 8; ++at) {
+      key[8 + at] = static_cast<std::uint8_t>(number >> (56 - 8 * at));
+    }
+    return key;
+  }
+
+  // An integer: 32 scrambled bits of the run's above the number.
+  static std::uint64_t integer_key(std::uint64_t run, std::uint64_t number) {
+    return (run * 0x9E3779B9U & 0xFFFFFFFFU) << 32 | number;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("keys whose inline keys tie in long runs copied unlatched match std::map", "[shared]") {
+  auto check = [](auto key_of) {
+    using key_type = decltype(key_of(0, 0));
+    bbtree::bbtree_map<key_type, std::uint64_t> map;
+    std::map<key_type, std::uint64_t> expected;
+    for (std::uint64_t run = 0; run < 256; ++run) {
+      for (std::uint64_t number = 0; number < tied_runs::numbers; ++number) {
+        if (tied_runs::is_key(number)) {
+          map.insert(key_of(run, number), run << 8 | number);
+          expected.insert_or_assign(key_of(run, number), run << 8 | number);
+        }
+      }
+    }
+    for (std::uint64_t run = 0; run < 256; ++run) {
+      for (std::uint64_t number = 0; number < tied_runs::numbers; ++number) {
+        const key_type key = key_of(run, number);
+        const auto found = expected.find(key);
+        const auto copied = map.get_copied(key);
+        REQUIRE(copied.has_value() == (found != expected.end()));
+        REQUIRE(map.contains(key) == (found != expected.end()));
+        if (copied) {
+          REQUIRE(*copied == found->second);
+        }
+      }
+    }
+  };
+  SECTION("16-byte keys") { check(&tied_runs::bytes_key); }
+  SECTION("integers") { check(&tied_runs::integer_key); }
+}
+
+TEST_CASE("tied keys copied unlatched while writers insert and remove among them", "[shared]") {
+  bbtree::bbtree_map<std::array<std::uint8_t, 16>, std::uint64_t> map;
+  constexpr std::uint64_t runs = 64;
+  // Every 20th number of a run is always there, its value changed in place;
+  // the others come and go, so that runs grow, shrink and split across
+  // leaves. A value is its key's id in its low 32 bits.
+  const auto id = [](std::uint64_t run, std::uint64_t number) { return run * tied_runs::numbers + number; };
+  const auto steady = [](std::uint64_t number) { return number % 20 == 0; };
+  for (std::uint64_t run = 0; run < runs; ++run) {
+    for (std::uint64_t number = 0; number < tied_runs::numbers; ++number) {
+      if (steady(number) || tied_runs::is_key(number)) {
+        map.insert(tied_runs::bytes_key(run, number), value_of(id(run, number), 0));
+      }
+    }
+  }
+  std::atomic<int> writers_left{2};
+  std::atomic<int> wrong{0};
+  std::vector<std::thread> threads;
+  for (int t = 0; t < 2; ++t) {
+    threads.emplace_back([&, t] {
+      std::mt19937_64 rng(static_cast<std::uint64_t>(t) + 100);
+      for (std::uint64_t round = 1; round < 40'000; ++round) {
+        const std::uint64_t run = rng() % runs;
+        const std::uint64_t number = rng() % tied_runs::numbers;
+        const auto key = tied_runs::bytes_key(run, number);
+        if (steady(number)) {
+          map.update(key,
+                     [&](const auto&, std::uint64_t& value) { value = value_of(id(run, number), round); });
+        } else if (rng() % 2 == 0) {
+          map.remove(key);
+        } else {
+          map.insert(key, value_of(id(run, number), round));
+        }
+      }
+      writers_left.fetch_sub(1);
+    });
+  }
+  for (int t = 0; t < 3; ++t) {
+    threads.emplace_back([&, t] {
+      std::mt19937_64 rng(static_cast<std::uint64_t>(t));
+      while (writers_left.load() > 0) {
+        const std::uint64_t run = rng() % runs;
+        const std::uint64_t number = rng() % tied_runs::numbers;
+        const auto key = tied_runs::bytes_key(run, number);
+        const auto value = map.get_copied(key);
+        // Steady keys are always there; any value read is its own key's.
+        if ((steady(number) && (!value || !map.contains(key))) ||
+            (value && (*value & 0xFFFFFFFFU) != id(run, number))) {
           wrong.fetch_add(1);
         }
       }

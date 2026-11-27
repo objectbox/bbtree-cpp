@@ -10,7 +10,9 @@
 // - runs no user code on what it read: where inline keys tie, it compares the
 //   separator's key, a leaf head (D49), with that leaf latched shared; keys
 //   ordered by their own bytes compare as an unlatched copy instead, once the
-//   version vouches for it;
+//   version vouches for it. A lookup's tied candidates in a leaf are copies
+//   too, searched before the one check: a torn copy only picks another slot to
+//   copy, as a torn inline key does;
 // - is a formal data race, as in the Rust crate and the literature (Leis et
 //   al.); ThreadSanitizer is told to ignore it (PORTING.md, P11).
 #pragma once
@@ -36,12 +38,14 @@ struct routed {
 };
 
 // What an unlatched look at a leaf's inline keys told: the key is absent, or
-// has one candidate, or the leaf must be searched latched.
+// has one candidate (`index`), or ties with the candidates `index` up to
+// `ties_end`, whose keys decide, or the leaf must be searched latched.
 struct leaf_candidate {
-  enum class kind : std::uint8_t { absent, one, unknown };
+  enum class kind : std::uint8_t { absent, one, tied, unknown };
   kind found;
   std::size_t index;
   std::size_t prefix_len;
+  std::size_t ties_end = 0;
 };
 
 template <class T>
@@ -125,8 +129,50 @@ class racing_node_reads {
       if (candidates.size() == 1) {
         return {leaf_candidate::kind::one, candidates.start, prefix_len};
       }
+      return {leaf_candidate::kind::tied, candidates.start, prefix_len, candidates.end};
     }
     return {leaf_candidate::kind::unknown, 0, prefix_len};
+  }
+
+  // Where `key` is among the tied candidates `low` up to `high` of `leaf`,
+  // read at `version`: the index of the key equal to it, if any, or that the
+  // check failed.
+  struct tied_key {
+    std::size_t index;
+    bool found;
+    bool leaf_changed;
+  };
+  static_assert(sizeof(tied_key) <= 2 * sizeof(std::size_t));
+
+  // The early-exit search among the tied candidates (`key_list_search`), on
+  // copies of their keys, and the version checked once, after it. Keys
+  // ordered by their own bytes only: any bytes are such a key, so a torn copy
+  // compares as some key and picks another of the candidates to copy next,
+  // which the check then discards. They compare whole, by the natural order
+  // or their bytes, not by an `inline_key` specialization's `cmp_from`, which
+  // is user code. Out of line, as `route_tied` is: most lookups have one
+  // candidate or none.
+  template <class Q>
+  [[gnu::noinline]] static tied_key find_tied(leaf_node<T> leaf, const search_key<T, Q>& key,
+                                              latch_version version, std::size_t low,
+                                              std::size_t high) noexcept {
+    static_assert(orders_by_own_bytes);
+    // The candidates' keys, each copied as the search reads it.
+    struct copied_keys {
+      leaf_node<T> leaf;
+      std::size_t start;
+      std::size_t count;
+      std::size_t size() const noexcept { return count; }
+      K get(std::size_t index) const noexcept {
+        return std::bit_cast<K>(copy_bytes(leaf.key_address(start + index)));
+      }
+    };
+    const search_result found = key_list_search::early_exit(
+        copied_keys{leaf, low, high - low}, [&](const K& stored) { return key.cmp_full(stored); });
+    if (!node_latch(leaf.node().page()).is_unchanged(version)) {
+      return {0, false, true};
+    }
+    return {low + found.index, found.found, false};
   }
 
   // Whether `key` may go after every key of `leaf`, read without a latch:

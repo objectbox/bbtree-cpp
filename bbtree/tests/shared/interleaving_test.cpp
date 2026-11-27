@@ -145,3 +145,43 @@ TEST_CASE("a shrink of the shared prefix follows splits that held no border node
     map.check_invariants(steady + split + 1);
   });
 }
+
+// Lookups of keys whose inline keys tie, while another thread inserts keys
+// among them and removes them again: each shifts the ties a lookup searches
+// as copies, which only the version check after the search tells it. The
+// root leaf holds two runs that differ in their first two bytes, so that the
+// keys of each tie; the lookups read every key that is always there, whose
+// value is the key.
+TEST_CASE("lookups among tied keys race inserts and removals that shift them", "[shared][interleaving]") {
+  interleaving_exploration{2'000}.run([](interleaving_schedule& schedule) {
+    u64_map map;
+    constexpr std::uint64_t run = std::uint64_t{0x1122} << 48;
+    constexpr std::uint64_t other_run = std::uint64_t{0x3344} << 48;
+    std::vector<std::uint64_t> steady;
+    for (std::uint64_t index = 0; index < 8; ++index) {
+      steady.push_back(run + 10 * (index + 1));
+      REQUIRE(map.insert(steady.back(), steady.back()));
+      REQUIRE(map.insert(other_run + index, 0));
+    }
+    // Below every steady key, between two, and above them all.
+    const std::array<std::uint64_t, 4> coming = {run + 5, run + 35, run + 55, run + 95};
+    schedule.run({
+        [&] {
+          for (const std::uint64_t key : coming) {
+            schedule.expect(map.insert(key, key), "an insert of a new key found it held");
+          }
+          for (const std::uint64_t key : coming) {
+            schedule.expect(map.remove(key).has_value(), "a removal missed a key it inserted");
+          }
+        },
+        [&] {
+          for (const std::uint64_t key : steady) {
+            schedule.expect(map.get_copied(key) == key,
+                            "a tied key always there was missed or read as another's");
+            schedule.expect(map.contains(key), "a tied key always there was missed");
+          }
+        },
+    });
+    map.check_invariants(16);
+  });
+}

@@ -1163,8 +1163,9 @@ an owning byte string for keys that does neither.
 ## P42. A lookup the leaf can't settle latches that leaf, not the root down
 
 - **Chosen:** where `get_copied` and `contains` read a leaf unlatched and
-  it doesn't settle the key (several candidates, a string longer than its
-  window, a separator's head for string keys), they latch that leaf shared
+  it doesn't settle the key (several candidates of a key not ordered by its
+  own bytes, P49; a string longer than its window; a separator's head for
+  string keys), they latch that leaf shared
   at the version their descent read it at (`node_latch::try_lock_shared_at`,
   which fails at once if the leaf changed or a writer holds it) and search
   it there; at a separator, the head must still be the key. Only a leaf
@@ -1298,3 +1299,42 @@ an owning byte string for keys that does neither.
   one 236 → 138 (the Rust crate's 93), a removal 213 → 130 (100).
 - **Cost:** the racing-reads checker no longer follows GCC's builds (P15).
 
+## P49. A leaf's tied candidates are searched as copies, not latched
+
+- **Chosen:** where several keys of a leaf tie with a lookup's inline key,
+  `get_copied` and `contains` settle the key unlatched if keys are ordered
+  by their own bytes (integers, byte arrays): the early-exit search the leaf
+  runs among ties (D19), on copies of the keys, and the leaf's version
+  checked once after it; the key found has its value copied and checked
+  again, as a lone candidate's is (P42 latched the leaf for these, as the
+  Rust crate's `latch_unchanged` does). A torn copy only picks another
+  candidate to copy, as a torn inline key does: any bytes are such a key,
+  and the search stays among the candidates. The copies compare whole, by
+  the natural order or their bytes (`cmp_full`), never by an `inline_key`
+  specialization's `cmp_from`, which is user code. The Rust crate made the
+  same change to its seeks after the port's base (`6614362`, `first_copied`:
+  a binary search on copies among tied keys, not a latched fallback).
+- **Why:** with 2-byte inline keys (D32), ties are common: 1M uniform `u64`
+  keys latched 6% of hits, keys in runs that share their leading bytes (a
+  key with a version) 93-99.8%. A reader that latches writes the leaf's
+  latch word twice, and every other core reading the leaf then misses on
+  that line.
+- **Measured** (a probe of `get_copied` hits, ns a lookup per thread, on a
+  quiet machine, Clang 15 with the bench's flags): 8 threads at 10k
+  entries, 16-byte keys in runs of 20 139 → 59, `u64` in runs 132 → 50,
+  uniform `u64` 54 → 24; at 1M 264 → 212, 197 → 130, 77 → 64, and dense
+  `u64`, which hardly tie, 65 → 67. One thread at 10k (cycles): integers
+  3-6% fewer, 16-byte runs 2.4% more with 10% fewer instructions; at 1M
+  within the runs' spread, with fewer instructions in every cell.
+- **Not taken:** a check after each copy, as the tied separators' search
+  does (`route_tied`). Its comparison compiled to a branch, where the
+  leaf's search picks the next half by a conditional move, and hot 16-byte
+  runs took 12-19% more cycles than the latched search; with that fixed,
+  the check after each copy still cost 7-13 cycles a lookup more than one
+  check after. A branchless search, a fixed number of steps, mispredicted
+  less but waited on each step's load, and was no faster.
+- **Tested** against `std::map` on long runs of tied integer and 16-byte
+  keys, misses below, between and past a run's keys; readers racing writers
+  that insert and remove among the ties; and an interleaving of lookups
+  with inserts and removals that shift the ties, which fails if either
+  version check is dropped (the threads' stress run does not).

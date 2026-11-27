@@ -21,6 +21,7 @@
 #include <bbtree/detail/tree/tree.hpp>
 
 #include <atomic>
+#include <cassert>
 #include <cstddef>
 #include <cstring>
 #include <optional>
@@ -498,11 +499,26 @@ class latched_tree {
       return settled(value_from<Copies>(value_bytes));
     }
     const leaf_candidate candidate = reads::candidate(leaf, key);
+    assert(candidate.found != leaf_candidate::kind::unknown && "a key compared by its inline key");
     if (candidate.found == leaf_candidate::kind::absent) {
       return found->leaf.is_unchanged() ? std::optional<settled>(settled()) : std::nullopt;
     }
-    if (candidate.found == leaf_candidate::kind::unknown) {
-      return settle_latched<Copies>(*found, key);
+    if (candidate.found == leaf_candidate::kind::tied) {
+      // The key among the ties, if any, its key compared on a copy at the
+      // leaf's version; its value is read as a lone candidate's is.
+      const auto tie =
+          reads::find_tied(leaf, key, found->leaf.version(), candidate.index, candidate.ties_end);
+      if (tie.leaf_changed) {
+        return std::nullopt;
+      }
+      if (!tie.found) {
+        return settled();
+      }
+      const auto value_bytes = copy_value<Copies>(leaf.value_address(tie.index));
+      if (!found->leaf.is_unchanged()) {
+        return std::nullopt;
+      }
+      return settled(value_from<Copies>(value_bytes));
     }
     const auto key_bytes = reads::copy_bytes(leaf.key_address(candidate.index));
     const auto value_bytes = copy_value<Copies>(leaf.value_address(candidate.index));
@@ -545,7 +561,7 @@ class latched_tree {
       return found->leaf.is_unchanged() ? std::optional<settled>(settled()) : std::nullopt;
     }
     const std::size_t len = key.bytes().size();
-    if (candidate.found == leaf_candidate::kind::unknown || len >= 255 ||
+    if (candidate.found != leaf_candidate::kind::one || len >= 255 ||
         len > candidate.prefix_len + sizeof(inline_word)) {
       return settle_latched<Copies>(*found, key);
     }

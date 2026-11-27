@@ -100,3 +100,8 @@ Rust source: `../bbtree` at `3ab503d` (v0.2.0). Status marks: [x] done,
   builds, copies and range erases
 - [x] switch points and a seeded scheduler for the shared map's interleavings (P45)
 - [x] the bench docs remeasured in one window, the Rust side built as its bench crate builds
+## The Rust crate after the port's base (`3ab503d`..`6b74e04`)
+- [x] read: serde (its lesson, building from a range into full nodes, the unsync map already had), Verus and
+  lock files, the module moves deslop-please found (their C++ counterparts were already in place)
+- [x] its search among tied keys on copies, for lookups: a leaf's tied candidates unlatched (P49)
+- [ ] `first_copied`, with that search from the start
